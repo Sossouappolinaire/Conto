@@ -6,81 +6,145 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
-import android.widget.Toast;
-import android.os.Bundle;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
-import java.util.ArrayList;
-import java.util.List;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity implements VoiceService.Listener {
 
-    private TextView status;
-    private TextView log;
+    private MicView mic;
+    private TextView stateTitle, stateHint, liveText, liveResult, notice;
     private Button toggle;
+    private LinearLayout setupBody, historyBody;
+    private TextView setupSummary, setupArrow;
+    private boolean setupOpen = false;
+    private int lastState = -1;
+    private Runnable hideNotice;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
-
-        TextView title = new TextView(this);
-        title.setText("Contrôle Vocal");
-        title.setTextSize(24);
-        root.addView(title);
-
-        TextView help = new TextView(this);
-        help.setText("Exemples : « ouvre YouTube », « retour », « accueil », « notifications », "
-                + "« clique sur Rechercher », « défile vers le bas », « écris bonjour », "
-                + "« monte le volume », « verrouille l'écran ».\n\n"
-                + "Heure : « quelle heure est-il ? » (salutation selon l'heure du Bénin).\n"
-                + "Programme : « quel est mon programme ? », « ajoute au programme à 14 heures 30 réunion ».\n"
-                + "Appels : « décroche », « raccroche », ou applaudis (2 fois = décrocher, 3 fois = raccrocher, réglable).\n"
-                + "Musique / vidéos du téléphone : « joue Salif Keita », « mets la vidéo du mariage », « joue de la musique », "
-                + "puis « pause », « reprends », « suivant », « stop ».\n"
-                + "Alimentation : « éteins le téléphone », « redémarre le téléphone » (il demande de dire « oui » pour confirmer).");
-        help.setPadding(0, dp(10), 0, dp(10));
-        root.addView(help);
-
-        root.addView(btn("1. Autoriser le micro", v -> askPermissions()));
-        root.addView(btn("2. Activer l'accessibilité", v ->
-                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
-        root.addView(btn("3. Autoriser l'affichage par-dessus", v ->
-                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName())))));
-
-        root.addView(btn("4. Autoriser le téléphone (décrocher / raccrocher)", v -> askPhonePermissions()));
-        root.addView(btn("⚙ Réglages (nom, voix, applaudissements, prière)", v ->
-                startActivity(new Intent(this, SettingsActivity.class))));
-        root.addView(btn("📅 Programme du jour", v ->
-                startActivity(new Intent(this, ProgrammeActivity.class))));
-
-        root.addView(btn("5. Autoriser musiques/vidéos + dossier controlconstant", v -> askStorage()));
-        root.addView(btn("6. Ne pas endormir l'appli (batterie)", v -> askBattery()));
-
-        toggle = btn("", v -> toggleListening());
-        root.addView(toggle);
-
-        status = new TextView(this);
-        status.setPadding(0, dp(16), 0, dp(8));
-        root.addView(status);
-
-        log = new TextView(this);
-        log.setTextSize(16);
-        root.addView(log);
+        Ui.window(this);
 
         ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Ui.BG);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(28));
         sv.addView(root);
         setContentView(sv);
+
+        hideNotice = () -> notice.setVisibility(View.GONE);
+
+        // ---------- en-tête ----------
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.addView(Ui.text(this, "Contrôle Vocal", 26, Ui.TEXT, true));
+        titles.addView(Ui.text(this, "Pilote ton téléphone avec la voix", 14, Ui.MUTED, false));
+        head.addView(titles, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(Ui.iconButton(this, "📅", v -> startActivity(new Intent(this, ProgrammeActivity.class))));
+        head.addView(Ui.iconButton(this, "⚙", v -> startActivity(new Intent(this, SettingsActivity.class))));
+        root.addView(head);
+
+        // ---------- micro + état ----------
+        LinearLayout hero = Ui.card(this);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        mic = new MicView(this);
+        mic.setOnClickListener(v -> toggleListening());
+        hero.addView(mic, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        stateTitle = Ui.text(this, "", 24, Ui.TEXT, true);
+        stateTitle.setGravity(Gravity.CENTER);
+        hero.addView(stateTitle);
+        stateHint = Ui.text(this, "", 15, Ui.MUTED, false);
+        stateHint.setGravity(Gravity.CENTER);
+        stateHint.setPadding(0, dp(4), 0, 0);
+        hero.addView(stateHint);
+
+        LinearLayout liveBox = new LinearLayout(this);
+        liveBox.setOrientation(LinearLayout.VERTICAL);
+        liveBox.setBackground(Ui.shape(this, Ui.CARD2, 14));
+        liveBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        liveBox.addView(Ui.text(this, "CE QUE J'ENTENDS", 12, Ui.MUTED, true));
+        liveText = Ui.text(this, "", 19, Ui.TEXT, false);
+        liveText.setPadding(0, dp(4), 0, 0);
+        liveText.setMinLines(2);
+        liveBox.addView(liveText);
+        liveResult = Ui.text(this, "", 15, Ui.GREEN, true);
+        liveResult.setPadding(0, dp(4), 0, 0);
+        liveBox.addView(liveResult);
+        hero.addView(liveBox, Ui.match(this, 16));
+        setLive("Ce que tu dis s'affichera ici", true);
+
+        notice = Ui.text(this, "", 14, Ui.ORANGE, true);
+        notice.setGravity(Gravity.CENTER);
+        notice.setVisibility(View.GONE);
+        hero.addView(notice, Ui.match(this, 10));
+
+        toggle = Ui.button(this, "", Ui.BLUE, v -> toggleListening());
+        hero.addView(toggle, Ui.match(this, 14));
+        root.addView(hero);
+
+        // ---------- autorisations ----------
+        LinearLayout setup = Ui.card(this);
+        LinearLayout setupHead = new LinearLayout(this);
+        setupHead.setOrientation(LinearLayout.HORIZONTAL);
+        setupHead.setGravity(Gravity.CENTER_VERTICAL);
+        setupSummary = Ui.text(this, "", 17, Ui.TEXT, true);
+        setupHead.addView(setupSummary, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        setupArrow = Ui.text(this, "▾", 20, Ui.MUTED, true);
+        setupHead.addView(setupArrow);
+        setupHead.setOnClickListener(v -> {
+            setupOpen = !setupOpen;
+            refresh();
+        });
+        setup.addView(setupHead);
+        setupBody = new LinearLayout(this);
+        setupBody.setOrientation(LinearLayout.VERTICAL);
+        setup.addView(setupBody);
+        root.addView(setup);
+
+        // ---------- dernières commandes ----------
+        LinearLayout hist = Ui.card(this);
+        hist.addView(Ui.cardTitle(this, "Dernières commandes"));
+        historyBody = new LinearLayout(this);
+        historyBody.setOrientation(LinearLayout.VERTICAL);
+        hist.addView(historyBody);
+        root.addView(hist);
+
+        // ---------- aide ----------
+        LinearLayout help = Ui.card(this);
+        help.addView(Ui.cardTitle(this, "Que puis-je dire ?"));
+        addHelp(help, "📱  Téléphone et applications",
+                "« ouvre YouTube »\n« retour », « accueil », « notifications »\n« clique sur Rechercher »\n"
+                        + "« défile vers le bas »\n« écris bonjour »\n« monte le volume »\n« verrouille l'écran »", true);
+        addHelp(help, "🕐  Heure et programme",
+                "« quelle heure est-il ? » (salutation selon l'heure du Bénin)\n« quel est mon programme ? »\n"
+                        + "« ajoute au programme à 14 heures 30 réunion »", false);
+        addHelp(help, "📞  Appels",
+                "« décroche », « raccroche »\nOu applaudis pendant l'appel : 2 fois pour décrocher, "
+                        + "3 fois pour raccrocher (réglable dans ⚙).", false);
+        addHelp(help, "🎵  Musique et vidéos",
+                "« joue Salif Keita »\n« mets la vidéo du mariage »\n« joue de la musique »\n"
+                        + "Puis : « pause », « reprends », « suivant », « stop ».", false);
+        addHelp(help, "⏻  Éteindre le téléphone",
+                "« éteins le téléphone », « redémarre le téléphone »\nJe te demande de dire « oui » pour confirmer.", false);
+        root.addView(help);
     }
 
     @Override
@@ -104,13 +168,220 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         refresh();
     }
 
+    // ---------- événements du service vocal ----------
+
     @Override
     public void onText(final String text) {
         runOnUiThread(() -> {
-            log.setText(text);
-            refresh();
+            notice.setText(text);
+            notice.setVisibility(View.VISIBLE);
+            notice.removeCallbacks(hideNotice);
+            notice.postDelayed(hideNotice, 7000);
         });
     }
+
+    @Override
+    public void onState(final int s) {
+        runOnUiThread(() -> applyState(s));
+    }
+
+    @Override
+    public void onLevel(float level) {
+        mic.setLevel(level);
+    }
+
+    @Override
+    public void onPartial(final String text) {
+        runOnUiThread(() -> {
+            setLive("« " + text + " »", false);
+            liveResult.setText("");
+        });
+    }
+
+    @Override
+    public void onHeard(final String heard, final String result) {
+        runOnUiThread(() -> {
+            setLive("« " + heard + " »", false);
+            if (result != null) {
+                liveResult.setTextColor(Ui.GREEN);
+                liveResult.setText("✔ " + result);
+            } else {
+                liveResult.setTextColor(Ui.ORANGE);
+                liveResult.setText("Ce n'était pas une commande");
+            }
+            renderHistory();
+        });
+    }
+
+    // ---------- affichage ----------
+
+    private void setLive(String s, boolean placeholder) {
+        liveText.setText(s);
+        liveText.setTextColor(placeholder ? Ui.MUTED : Ui.TEXT);
+    }
+
+    private void applyState(int s) {
+        int color;
+        String title;
+        String hint;
+        switch (s) {
+            case VoiceService.STATE_STARTING:
+                color = Ui.BLUE;
+                title = "Démarrage…";
+                hint = "Je prépare le micro";
+                break;
+            case VoiceService.STATE_LISTENING:
+                color = Ui.GREEN;
+                title = "Je t'écoute";
+                hint = "Dis une commande, par exemple « ouvre YouTube »";
+                break;
+            case VoiceService.STATE_HEARING:
+                color = Ui.ORANGE;
+                title = "Je t'entends…";
+                hint = "Je reçois bien ta voix, continue";
+                break;
+            case VoiceService.STATE_THINKING:
+                color = Ui.PURPLE;
+                title = "Je comprends…";
+                hint = "Je cherche la commande";
+                break;
+            case VoiceService.STATE_SPEAKING:
+                color = Ui.BLUE;
+                title = "Je parle";
+                hint = "Je ne t'écoute pas pendant que je parle";
+                break;
+            case VoiceService.STATE_CLAPS:
+                color = Ui.ORANGE;
+                title = "Appel en cours";
+                hint = "Applaudis pour décrocher ou raccrocher";
+                break;
+            default:
+                color = Ui.MUTED;
+                title = "Écoute arrêtée";
+                hint = micOk() ? "Touche le micro pour démarrer"
+                        : "Touche le micro pour autoriser le micro";
+                break;
+        }
+        if (s == VoiceService.STATE_HEARING && lastState != s) {
+            setLive("…", false);
+            liveResult.setText("");
+        }
+        lastState = s;
+        mic.setMode(s, color);
+        stateTitle.setText(title);
+        stateTitle.setTextColor(color);
+        stateHint.setText(hint);
+
+        boolean on = s != VoiceService.STATE_OFF;
+        toggle.setText(on ? "■  Arrêter l'écoute" : (micOk() ? "▶  Démarrer l'écoute" : "Autoriser le micro"));
+        toggle.setBackground(Ui.ripple(Ui.shape(this, on ? Ui.RED_BTN : Ui.BLUE, 14)));
+    }
+
+    private void refresh() {
+        applyState(VoiceService.state);
+        renderSetup();
+        renderHistory();
+    }
+
+    private void renderSetup() {
+        setupBody.removeAllViews();
+        int missing = 0;
+        boolean[] ok = {
+                micOk(), accessibilityOn(), Settings.canDrawOverlays(this), phoneOk(),
+                MediaFinder.allowed(this, MediaFinder.ANY), new Prefs(this).sharedFolderAllowed(),
+                ((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())
+        };
+        for (boolean b : ok) if (!b) missing++;
+
+        if (missing == 0) {
+            setupSummary.setText("✔  Tout est prêt");
+            setupSummary.setTextColor(Ui.GREEN);
+        } else {
+            setupSummary.setText("⚠  " + missing + (missing > 1 ? " autorisations à donner" : " autorisation à donner"));
+            setupSummary.setTextColor(Ui.ORANGE);
+        }
+        boolean show = missing > 0 || setupOpen;
+        setupArrow.setText(show ? "▴" : "▾");
+        setupBody.setVisibility(show ? View.VISIBLE : View.GONE);
+
+        addSetupRow("Micro", "Obligatoire : pour t'entendre", ok[0], v -> askPermissions());
+        addSetupRow("Accessibilité", "Pour cliquer, défiler et écrire à ta place. Cherche « Contrôle Vocal » et active-le",
+                ok[1], v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        addSetupRow("Affichage par-dessus", "Pour afficher des aides par-dessus les autres applis", ok[2],
+                v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()))));
+        addSetupRow("Téléphone", "Pour décrocher et raccrocher", ok[3], v -> askPhonePermissions());
+        addSetupRow("Musiques et vidéos", "Pour jouer ta musique et tes vidéos", ok[4], v -> askStorage());
+        addSetupRow("Accès aux fichiers", "Pour garder tes réglages (dossier controlconstant)", ok[5], v -> askStorage());
+        addSetupRow("Batterie", "Pour que l'écoute ne s'endorme pas", ok[6], v -> askBattery());
+    }
+
+    private void addSetupRow(String label, String desc, boolean ok, View.OnClickListener action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(2));
+
+        TextView dot = Ui.text(this, ok ? "✔" : "✘", 18, ok ? Ui.GREEN : Ui.RED, true);
+        dot.setGravity(Gravity.CENTER);
+        row.addView(dot, new LinearLayout.LayoutParams(dp(30), LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(Ui.text(this, label, 15, Ui.TEXT, true));
+        col.addView(Ui.text(this, desc, 12, Ui.MUTED, false));
+        row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!ok) {
+            Button b = Ui.smallButton(this, "Activer", Ui.BLUE, action);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            bp.leftMargin = dp(8);
+            row.addView(b, bp);
+        }
+        setupBody.addView(row);
+    }
+
+    private void renderHistory() {
+        historyBody.removeAllViews();
+        List<String[]> items = new ArrayList<>(VoiceService.history);
+        if (items.isEmpty()) {
+            TextView t = Ui.text(this, "Rien pour l'instant. Démarre l'écoute et dis par exemple « ouvre YouTube ».",
+                    14, Ui.MUTED, false);
+            t.setPadding(0, dp(8), 0, 0);
+            historyBody.addView(t);
+            return;
+        }
+        int n = Math.min(6, items.size());
+        for (int i = 0; i < n; i++) {
+            String[] it = items.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(0, dp(10), 0, 0);
+            row.addView(Ui.text(this, "« " + it[0] + " »", 15, Ui.TEXT, false));
+            if (it[1] != null) row.addView(Ui.text(this, "✔ " + it[1], 13, Ui.GREEN, false));
+            else row.addView(Ui.text(this, "Pas une commande", 13, Ui.MUTED, false));
+            historyBody.addView(row);
+        }
+    }
+
+    private void addHelp(LinearLayout parent, final String title, String body, boolean open) {
+        final TextView head = Ui.text(this, (open ? "▾  " : "▸  ") + title, 16, Ui.TEXT, true);
+        head.setPadding(0, dp(14), 0, dp(4));
+        final TextView content = Ui.text(this, body, 14, Ui.MUTED, false);
+        content.setLineSpacing(0, 1.25f);
+        content.setPadding(dp(4), dp(2), 0, dp(4));
+        content.setVisibility(open ? View.VISIBLE : View.GONE);
+        head.setOnClickListener(v -> {
+            boolean show = content.getVisibility() != View.VISIBLE;
+            content.setVisibility(show ? View.VISIBLE : View.GONE);
+            head.setText((show ? "▾  " : "▸  ") + title);
+        });
+        parent.addView(head);
+        parent.addView(content);
+    }
+
+    // ---------- actions ----------
 
     private void toggleListening() {
         Prefs prefs = new Prefs(this);
@@ -123,7 +394,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
             prefs.setAutoStart(true);             // l'écoute redémarrera avec le téléphone
             startForegroundService(new Intent(this, VoiceService.class));
         }
-        toggle.postDelayed(this::refresh, 400);
+        mic.postDelayed(this::refresh, 400);
     }
 
     private void askPermissions() {
@@ -184,27 +455,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         return s != null && s.contains(getPackageName() + "/");
     }
 
-    private void refresh() {
-        status.setText((micOk() ? "✔" : "✘") + " Micro\n"
-                + (accessibilityOn() ? "✔" : "✘") + " Accessibilité\n"
-                + (Settings.canDrawOverlays(this) ? "✔" : "✘") + " Affichage par-dessus\n"
-                + (phoneOk() ? "✔" : "✘") + " Téléphone (appels)\n"
-                + (new Prefs(this).sharedFolderAllowed() ? "✔" : "✘") + " Dossier controlconstant\n"
-                + (MediaFinder.allowed(this, MediaFinder.ANY) ? "✔" : "✘") + " Musiques / vidéos\n"
-                + (((PowerManager) getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())
-                        ? "✔" : "✘") + " Batterie (ne pas endormir)");
-        toggle.setText(VoiceService.running ? "■ Arrêter l'écoute" : "▶ Démarrer l'écoute");
-    }
-
-    private Button btn(String label, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setOnClickListener(l);
-        return b;
-    }
-
     private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
+        return Ui.dp(this, v);
     }
 }

@@ -32,12 +32,37 @@ import java.util.ArrayList;
 public class VoiceService extends Service implements RecognitionListener, CommandExecutor.Talker {
 
     public interface Listener {
+        /** Message système (applaudissements, erreurs, arrêt…). */
         void onText(String text);
+
+        /** Changement d'état de l'écoute (voir STATE_*). */
+        default void onState(int state) { }
+
+        /** Volume de la voix, entre 0 et 1. */
+        default void onLevel(float level) { }
+
+        /** Texte entendu en cours de phrase. */
+        default void onPartial(String text) { }
+
+        /** Phrase terminée : result vaut null si ce n'était pas une commande. */
+        default void onHeard(String heard, String result) { }
     }
+
+    public static final int STATE_OFF = 0;
+    public static final int STATE_STARTING = 1;
+    public static final int STATE_LISTENING = 2;     // micro ouvert, j'attends que tu parles
+    public static final int STATE_HEARING = 3;       // je reçois ta voix
+    public static final int STATE_THINKING = 4;      // phrase finie, je cherche la commande
+    public static final int STATE_SPEAKING = 5;      // l'appli parle
+    public static final int STATE_CLAPS = 6;         // appel en cours : écoute des applaudissements
 
     public static volatile Listener listener;
     public static volatile boolean running = false;
     public static volatile VoiceService instance;
+    public static volatile int state = STATE_OFF;
+
+    /** Dernières phrases entendues, la plus récente en premier : {texte, résultat ou null}. */
+    public static final ArrayList<String[]> history = new ArrayList<>();
 
     private static final String CHANNEL = "voice_control";
     private static final int SAMPLE_RATE = 16000;
@@ -112,6 +137,7 @@ public class VoiceService extends Service implements RecognitionListener, Comman
             active = true;
             running = true;
             instance = this;
+            setState(STATE_STARTING);
             startRecognizer();
         }
         if (phoneCb == null) registerPhone();
@@ -141,6 +167,7 @@ public class VoiceService extends Service implements RecognitionListener, Comman
         recoIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR");
         recoIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         recoIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+        recoIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recoIntent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         restart();
     }
@@ -182,7 +209,24 @@ public class VoiceService extends Service implements RecognitionListener, Comman
     private void say(String msg) {
         Listener l = listener;
         if (l != null) l.onText(msg);
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    private void setState(int s) {
+        state = s;
+        Listener l = listener;
+        if (l != null) l.onState(s);
+    }
+
+    /** Mémorise une phrase entendue et prévient l'écran (ou affiche un message si l'écran est fermé). */
+    private void heard(String text, String result) {
+        history.add(0, new String[]{text, result});
+        while (history.size() > 20) history.remove(history.size() - 1);
+        Listener l = listener;
+        if (l != null) l.onHeard(text, result);
+        else if (result != null) {
+            Toast.makeText(this, "Entendu : " + text + "\n→ " + result, Toast.LENGTH_SHORT).show();
+        }
     }
 
     // ---------- Lecture à voix haute ----------
@@ -193,10 +237,12 @@ public class VoiceService extends Service implements RecognitionListener, Comman
         handler.post(() -> {
             if (!active) return;
             speaking = true;
+            setState(STATE_SPEAKING);
             pauseRecognizer();
             speaker.speak(text, () -> handler.post(() -> {
                 speaking = false;
-                if (!clapMode()) resumeRecognizer();
+                if (clapMode()) setState(STATE_CLAPS);
+                else resumeRecognizer();
             }));
         });
     }
@@ -256,6 +302,7 @@ public class VoiceService extends Service implements RecognitionListener, Comman
             stopClaps();
             if (!speaking) resumeRecognizer();
         } else if (prefs.clapsEnabled()) {
+            setState(STATE_CLAPS);
             pauseRecognizer();
             startClaps();
         }
@@ -337,15 +384,12 @@ public class VoiceService extends Service implements RecognitionListener, Comman
             for (String s : list) {
                 String r = executor.execute(s);
                 if (r != null) {
-                    say("Entendu : " + s + "\n→ " + r);
+                    heard(s, r);
                     handled = true;
                     break;
                 }
             }
-            if (!handled) {
-                Listener l = listener;
-                if (l != null) l.onText("Entendu : " + list.get(0) + "\n→ (pas une commande)");
-            }
+            if (!handled) heard(list.get(0), null);
         }
         handler.postDelayed(listenR, 300);
     }
@@ -357,18 +401,44 @@ public class VoiceService extends Service implements RecognitionListener, Comman
             stopSelf();
         } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
                 || error == SpeechRecognizer.ERROR_CLIENT) {
+            setState(STATE_STARTING);
             handler.postDelayed(restartR, 1000);
         } else {
+            setState(STATE_LISTENING);
             handler.postDelayed(listenR, 300);
         }
     }
 
-    @Override public void onReadyForSpeech(Bundle params) { }
-    @Override public void onBeginningOfSpeech() { }
-    @Override public void onRmsChanged(float rmsdB) { }
+    @Override
+    public void onReadyForSpeech(Bundle params) {
+        if (!speaking && !clapMode()) setState(STATE_LISTENING);
+    }
+
+    @Override
+    public void onBeginningOfSpeech() {
+        setState(STATE_HEARING);
+    }
+
+    @Override
+    public void onRmsChanged(float rmsdB) {
+        Listener l = listener;
+        if (l != null) l.onLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)));
+    }
+
+    @Override
+    public void onEndOfSpeech() {
+        setState(STATE_THINKING);
+    }
+
+    @Override
+    public void onPartialResults(Bundle partialResults) {
+        ArrayList<String> p = partialResults == null ? null
+                : partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        Listener l = listener;
+        if (l != null && p != null && !p.isEmpty()) l.onPartial(p.get(0));
+    }
+
     @Override public void onBufferReceived(byte[] buffer) { }
-    @Override public void onEndOfSpeech() { }
-    @Override public void onPartialResults(Bundle partialResults) { }
     @Override public void onEvent(int eventType, Bundle params) { }
 
     @Override
@@ -388,6 +458,7 @@ public class VoiceService extends Service implements RecognitionListener, Comman
             speaker = null;
         }
         stopForeground(true);
+        setState(STATE_OFF);
         Listener l = listener;
         if (l != null) l.onText("Écoute arrêtée");
         super.onDestroy();

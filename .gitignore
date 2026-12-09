@@ -1,6 +1,5 @@
 build/
 .gradle/
-res/
 local.properties
 *.apk
 src/
