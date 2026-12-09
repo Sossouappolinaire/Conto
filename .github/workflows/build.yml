@@ -19,10 +19,11 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # Le dossier res/xml n'existe que temporairement sur le serveur de build
-      - name: Préparer les ressources
+      # Les dossiers src et res/xml n'existent que temporairement sur le serveur de build
+      - name: Préparer les sources et ressources
         run: |
-          mkdir -p res/xml
+          mkdir -p src res/xml
+          cp *.java src/
           cp accessibility_config.xml res/xml/
 
       - name: Compiler
