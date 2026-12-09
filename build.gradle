@@ -14,12 +14,11 @@ android {
         versionName '1.0'
     }
 
-    // Tout est a la racine : pas de src/main/java
+    // Les fichiers sont a la racine du depot ; le workflow les copie dans src/ avant la compilation
     sourceSets {
         main {
             manifest.srcFile 'AndroidManifest.xml'
-            java.srcDirs = ['.']
-            java.filter.include '*.java'
+            java.srcDirs = ['src']  // cree automatiquement par le workflow GitHub
             res.srcDirs = ['res']   // cree automatiquement par le workflow GitHub
         }
     }
