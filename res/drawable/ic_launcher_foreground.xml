@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- onde extérieure -->
+    <path
+        android:strokeColor="#802ECC8F"
+        android:strokeWidth="2"
+        android:pathData="M54,54 m-32,0 a32,32 0 1,0 64,0 a32,32 0 1,0 -64,0" />
+
+    <!-- disque vert -->
+    <path
+        android:fillColor="#2ECC8F"
+        android:pathData="M54,54 m-26,0 a26,26 0 1,0 52,0 a26,26 0 1,0 -52,0" />
+
+    <!-- capsule du micro -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M48,42 a6,6 0 0 1 12,0 v10 a6,6 0 0 1 -12,0 z" />
+
+    <!-- arc, pied et base du micro -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M42,52 a12,12 0 0 0 24,0 M54,64 v6 M48,70 h12" />
+</vector>
