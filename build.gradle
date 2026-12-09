@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+android {
+    namespace 'com.voicecontrol'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.voicecontrol'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Tout est a la racine : pas de src/main/java
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['.']
+            java.filter.include '*.java'
+            res.srcDirs = ['res']   // cree automatiquement par le workflow GitHub
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
