@@ -46,6 +46,9 @@ public class VoiceService extends Service implements RecognitionListener, Comman
 
         /** Phrase terminée : result vaut null si ce n'était pas une commande. */
         default void onHeard(String heard, String result) { }
+
+        /** Problème du moteur vocal, expliqué en français. */
+        default void onError(String message) { }
     }
 
     public static final int STATE_OFF = 0;
@@ -55,11 +58,13 @@ public class VoiceService extends Service implements RecognitionListener, Comman
     public static final int STATE_THINKING = 4;      // phrase finie, je cherche la commande
     public static final int STATE_SPEAKING = 5;      // l'appli parle
     public static final int STATE_CLAPS = 6;         // appel en cours : écoute des applaudissements
+    public static final int STATE_ERROR = 7;         // le moteur vocal ne fonctionne pas (voir lastError)
 
     public static volatile Listener listener;
     public static volatile boolean running = false;
     public static volatile VoiceService instance;
     public static volatile int state = STATE_OFF;
+    public static volatile String lastError = "";
 
     /** Dernières phrases entendues, la plus récente en premier : {texte, résultat ou null}. */
     public static final ArrayList<String[]> history = new ArrayList<>();
@@ -72,6 +77,8 @@ public class VoiceService extends Service implements RecognitionListener, Comman
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable listenR = this::listen;
     private final Runnable restartR = this::restart;
+    private final Runnable watchdogR = this::engineSilent;
+    private int failStreak = 0;
     private CommandExecutor executor;
     private Prefs prefs;
     private Speaker speaker;
@@ -157,7 +164,9 @@ public class VoiceService extends Service implements RecognitionListener, Comman
 
     private void startRecognizer() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            say("Reconnaissance vocale indisponible sur ce téléphone");
+            reportError("Aucun moteur de reconnaissance vocale sur ce téléphone. "
+                    + "Installe ou active l'appli « Google » (reconnaissance vocale).");
+            setState(STATE_ERROR);
             stopSelf();
             return;
         }
@@ -165,7 +174,6 @@ public class VoiceService extends Service implements RecognitionListener, Comman
         recoIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         recoIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR");
-        recoIntent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         recoIntent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
         recoIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         recoIntent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
@@ -182,6 +190,8 @@ public class VoiceService extends Service implements RecognitionListener, Comman
         if (!active || paused() || recognizer == null) return;
         try {
             recognizer.startListening(recoIntent);
+            handler.removeCallbacks(watchdogR);
+            handler.postDelayed(watchdogR, 6000);   // si le moteur ne dit jamais « prêt », on le relance
         } catch (Exception e) {
             handler.postDelayed(restartR, 1500);
         }
@@ -196,6 +206,7 @@ public class VoiceService extends Service implements RecognitionListener, Comman
     private void pauseRecognizer() {
         handler.removeCallbacks(listenR);
         handler.removeCallbacks(restartR);
+        handler.removeCallbacks(watchdogR);
         if (recognizer != null) {
             recognizer.destroy();
             recognizer = null;
@@ -210,6 +221,46 @@ public class VoiceService extends Service implements RecognitionListener, Comman
         Listener l = listener;
         if (l != null) l.onText(msg);
         else Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    private void reportError(String msg) {
+        lastError = msg;
+        Listener l = listener;
+        if (l != null) l.onError(msg);
+    }
+
+    /** Le moteur n'a jamais répondu « prêt » : on le relance et on le dit. */
+    private void engineSilent() {
+        failStreak++;
+        reportError("Le moteur vocal ne répond pas. Je le relance… (vérifie internet et l'appli Google)");
+        setState(failStreak >= 2 ? STATE_ERROR : STATE_STARTING);
+        restart();
+    }
+
+    private static String describe(int e) {
+        switch (e) {
+            case 1:
+            case 2:
+                return "Pas d'internet : la reconnaissance vocale en ligne ne répond pas (erreur " + e + ")";
+            case 3:
+                return "Problème de micro : une autre appli l'utilise peut-être (erreur 3)";
+            case 4:
+                return "Le serveur de reconnaissance ne répond pas (erreur 4)";
+            case 5:
+                return "Erreur du moteur vocal (erreur 5)";
+            case 8:
+                return "Le moteur vocal est occupé (erreur 8)";
+            case 10:
+                return "Trop de demandes au moteur vocal (erreur 10)";
+            case 11:
+                return "Le moteur vocal s'est déconnecté (erreur 11)";
+            case 12:
+            case 13:
+                return "Le français n'est pas disponible : active internet ou installe la voix française "
+                        + "hors-ligne dans les réglages Google (erreur " + e + ")";
+            default:
+                return "Erreur de reconnaissance vocale (code " + e + ")";
+        }
     }
 
     private void setState(int s) {
@@ -396,26 +447,37 @@ public class VoiceService extends Service implements RecognitionListener, Comman
 
     @Override
     public void onError(int error) {
+        handler.removeCallbacks(watchdogR);
         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+            reportError("Permission micro refusée : autorise le micro dans l'appli");
+            setState(STATE_ERROR);
             say("Permission micro refusée");
             stopSelf();
-        } else if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
-                || error == SpeechRecognizer.ERROR_CLIENT) {
-            setState(STATE_STARTING);
-            handler.postDelayed(restartR, 1000);
-        } else {
+            return;
+        }
+        if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
+            // silence ou phrase non comprise : normal, on réécoute tout de suite
             setState(STATE_LISTENING);
             handler.postDelayed(listenR, 300);
+            return;
         }
+        failStreak++;
+        reportError(describe(error));
+        setState(failStreak >= 2 ? STATE_ERROR : STATE_STARTING);
+        long delay = Math.min(8000L, 800L * failStreak);
+        handler.postDelayed(restartR, delay);
     }
 
     @Override
     public void onReadyForSpeech(Bundle params) {
+        handler.removeCallbacks(watchdogR);
         if (!speaking && !clapMode()) setState(STATE_LISTENING);
     }
 
     @Override
     public void onBeginningOfSpeech() {
+        failStreak = 0;
+        lastError = "";
         setState(STATE_HEARING);
     }
 

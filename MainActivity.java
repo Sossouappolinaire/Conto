@@ -10,9 +10,11 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.speech.SpeechRecognizer;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -28,6 +30,8 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     private Button toggle;
     private LinearLayout setupBody, historyBody;
     private TextView setupSummary, setupArrow;
+    private LinearLayout diagBody;
+    private TextView testResult;
     private boolean setupOpen = false;
     private int lastState = -1;
     private Runnable hideNotice;
@@ -127,6 +131,37 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         hist.addView(historyBody);
         root.addView(hist);
 
+        // ---------- dépannage ----------
+        LinearLayout diag = Ui.card(this);
+        diag.addView(Ui.cardTitle(this, "🔧  Dépannage"));
+        diagBody = new LinearLayout(this);
+        diagBody.setOrientation(LinearLayout.VERTICAL);
+        diag.addView(diagBody);
+        diag.addView(Ui.label(this, "Tester une commande sans la voix"));
+        final EditText testField = Ui.field(this, "Ex. : ouvre YouTube", "");
+        testField.setSingleLine(true);
+        diag.addView(testField);
+        testResult = Ui.text(this, "", 14, Ui.GREEN, true);
+        testResult.setPadding(0, dp(8), 0, 0);
+        Button testBtn = Ui.button(this, "Exécuter la commande", Ui.CARD2, v -> {
+            String cmd = testField.getText().toString().trim();
+            if (cmd.isEmpty()) return;
+            String r = new CommandExecutor(this, t -> {
+                VoiceService vs = VoiceService.instance;
+                if (vs != null) vs.speakText(t);
+            }).execute(cmd);
+            if (r != null) {
+                testResult.setTextColor(Ui.GREEN);
+                testResult.setText("✔ " + r);
+            } else {
+                testResult.setTextColor(Ui.ORANGE);
+                testResult.setText("Ce n'est pas une commande reconnue");
+            }
+        });
+        diag.addView(testBtn, Ui.match(this, 10));
+        diag.addView(testResult);
+        root.addView(diag);
+
         // ---------- aide ----------
         LinearLayout help = Ui.card(this);
         help.addView(Ui.cardTitle(this, "Que puis-je dire ?"));
@@ -183,6 +218,11 @@ public class MainActivity extends Activity implements VoiceService.Listener {
     @Override
     public void onState(final int s) {
         runOnUiThread(() -> applyState(s));
+    }
+
+    @Override
+    public void onError(final String message) {
+        runOnUiThread(this::renderDiag);
     }
 
     @Override
@@ -255,10 +295,17 @@ public class MainActivity extends Activity implements VoiceService.Listener {
                 title = "Appel en cours";
                 hint = "Applaudis pour décrocher ou raccrocher";
                 break;
+            case VoiceService.STATE_ERROR:
+                color = Ui.RED;
+                title = "Problème d'écoute";
+                hint = VoiceService.lastError.isEmpty() ? "Le moteur vocal ne répond pas"
+                        : VoiceService.lastError;
+                break;
             default:
                 color = Ui.MUTED;
                 title = "Écoute arrêtée";
-                hint = micOk() ? "Touche le micro pour démarrer"
+                if (!VoiceService.lastError.isEmpty()) hint = VoiceService.lastError;
+                else hint = micOk() ? "Touche le micro pour démarrer"
                         : "Touche le micro pour autoriser le micro";
                 break;
         }
@@ -281,6 +328,28 @@ public class MainActivity extends Activity implements VoiceService.Listener {
         applyState(VoiceService.state);
         renderSetup();
         renderHistory();
+        renderDiag();
+    }
+
+    private void renderDiag() {
+        diagBody.removeAllViews();
+        boolean avail = SpeechRecognizer.isRecognitionAvailable(this);
+        String engine = Settings.Secure.getString(getContentResolver(), "voice_recognition_service");
+        if (engine == null || engine.isEmpty()) engine = "par défaut";
+        String err = VoiceService.lastError.isEmpty() ? "aucune" : VoiceService.lastError;
+        diagLine("Reconnaissance vocale", avail ? "✔ disponible" : "✘ introuvable sur ce téléphone",
+                avail ? Ui.GREEN : Ui.RED);
+        diagLine("Moteur utilisé", engine, Ui.MUTED);
+        diagLine("Dernière erreur", err, VoiceService.lastError.isEmpty() ? Ui.MUTED : Ui.RED);
+    }
+
+    private void diagLine(String label, String value, int color) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(0, dp(8), 0, 0);
+        l.addView(Ui.text(this, label, 12, Ui.MUTED, true));
+        l.addView(Ui.text(this, value, 14, color, false));
+        diagBody.addView(l);
     }
 
     private void renderSetup() {
@@ -392,6 +461,7 @@ public class MainActivity extends Activity implements VoiceService.Listener {
             askPermissions();
         } else {
             prefs.setAutoStart(true);             // l'écoute redémarrera avec le téléphone
+            VoiceService.lastError = "";
             startForegroundService(new Intent(this, VoiceService.class));
         }
         mic.postDelayed(this::refresh, 400);
